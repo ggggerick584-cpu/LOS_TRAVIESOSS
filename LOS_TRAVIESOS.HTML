@@ -1,0 +1,333 @@
+<?php
+// ==========================================
+// CONEXIÓN Y CREACIÓN AUTOMÁTICA DE LA BD
+// ==========================================
+$host = "127.0.0.1";
+$user = "root";
+$pass = "";
+$dbname = "dulceria_traviesos";
+
+try {
+    $pdo = new PDO("mysql:host=$host;charset=utf8mb4", $user, $pass);
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    
+    // Crear BD si no existe
+    $pdo->exec("CREATE DATABASE IF NOT EXISTS $dbname CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+    $pdo->exec("USE $dbname");
+
+    // Crear tabla inventario
+    $pdo->exec("CREATE TABLE IF NOT EXISTS inventario (
+        sku VARCHAR(20) PRIMARY KEY,
+        producto VARCHAR(150) NOT NULL,
+        categoria VARCHAR(60),
+        marca VARCHAR(80),
+        unidad VARCHAR(30),
+        stock INT NOT NULL DEFAULT 0,
+        stock_min INT NOT NULL DEFAULT 15,
+        p_compra DECIMAL(10,2) NOT NULL DEFAULT 0,
+        p_venta DECIMAL(10,2) NOT NULL DEFAULT 0
+    )");
+
+    // Crear tabla ventas
+    $pdo->exec("CREATE TABLE IF NOT EXISTS ventas (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        folio VARCHAR(20),
+        fecha DATETIME DEFAULT CURRENT_TIMESTAMP,
+        producto VARCHAR(150),
+        cantidad INT,
+        total DECIMAL(10,2)
+    )");
+
+    // Insertar catálogo inicial si está vacío
+    $stmt = $pdo->query("SELECT COUNT(*) FROM inventario");
+    if ($stmt->fetchColumn() == 0) {
+        $productos = [
+            ["CHO-001", "Chocolate Carlos V 18g", "Chocolates", "Nestlé", "Pieza", 150, 30, 8.50, 12.00],
+            ["PAL-001", "Paleta Payaso 45g", "Paletas", "Ricolino", "Pieza", 120, 24, 14.00, 20.00],
+            ["GOM-001", "Panditas Ricolino 65g", "Gomitas", "Ricolino", "Bolsa", 150, 30, 13.00, 18.00],
+            ["BOT-001", "Papas Sabritas Sal 45g", "Botanas", "Sabritas", "Bolsa", 100, 20, 16.00, 21.00],
+            ["MAZ-001", "Mazapán De La Rosa 28g", "Mazapanes", "De La Rosa", "Pieza", 300, 60, 4.50, 6.00],
+            ["BEB-001", "Coca-Cola Original 600ml", "Bebidas", "Coca-Cola", "Pieza", 120, 24, 15.00, 20.00]
+        ];
+        $insert = $pdo->prepare("INSERT INTO inventario (sku, producto, categoria, marca, unidad, stock, stock_min, p_compra, p_venta) VALUES (?,?,?,?,?,?,?,?,?)");
+        foreach($productos as $p) { $insert->execute($p); }
+    }
+} catch (PDOException $e) {
+    die("Error de conexión: " . $e->getMessage());
+}
+
+// ==========================================
+// API PARA PROCESAR VENTAS Y OBTENER DATOS
+// ==========================================
+if (isset($_GET['api'])) {
+    header('Content-Type: application/json');
+    
+    // 1. Obtener inventario
+    if ($_GET['api'] == 'get_inventario') {
+        $stmt = $pdo->query("SELECT * FROM inventario ORDER BY categoria, producto");
+        echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
+        exit;
+    }
+
+    // 2. Procesar una venta
+    if ($_GET['api'] == 'vender') {
+        $datos = json_decode(file_get_contents("php://input"), true);
+        if (!$datos || empty($datos['carrito'])) {
+            echo json_encode(["error" => "El carrito está vacío"]); exit;
+        }
+
+        try {
+            $pdo->beginTransaction();
+            $folio = "V-" . strtoupper(uniqid());
+            $total_venta = 0;
+
+            foreach ($datos['carrito'] as $item) {
+                // Verificar stock real
+                $stmt = $pdo->prepare("SELECT stock, p_venta FROM inventario WHERE sku = ?");
+                $stmt->execute([$item['sku']]);
+                $prod = $stmt->fetch(PDO::FETCH_ASSOC);
+
+                if (!$prod || $prod['stock'] < $item['cantidad']) {
+                    throw new Exception("Stock insuficiente de: " . $item['producto']);
+                }
+
+                // Descontar stock
+                $pdo->prepare("UPDATE inventario SET stock = stock - ? WHERE sku = ?")->execute([$item['cantidad'], $item['sku']]);
+
+                // Registrar venta
+                $subtotal = $prod['p_venta'] * $item['cantidad'];
+                $total_venta += $subtotal;
+                $pdo->prepare("INSERT INTO ventas (folio, producto, cantidad, total) VALUES (?,?,?,?)")->execute([$folio, $item['producto'], $item['cantidad'], $subtotal]);
+            }
+
+            $pdo->commit();
+            echo json_encode(["success" => true, "folio" => $folio, "total" => $total_venta]);
+        } catch (Exception $e) {
+            $pdo->rollBack();
+            echo json_encode(["error" => $e->getMessage()]);
+        }
+        exit;
+    }
+}
+?>
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Los Traviesos - Punto de Venta</title>
+    <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;600;700&family=Grandstander:wght@700;800&display=swap" rel="stylesheet">
+    <style>
+        :root { --pri: #ff007f; --sec: #8e44ad; --ama: #ffeb3b; --txt: #3a1c5d; }
+        body { margin:0; font-family:'Fredoka', sans-serif; background:#fef2f4; color:var(--txt); }
+        .banner { background:linear-gradient(90deg,var(--pri),var(--sec)); color:#fff; padding:15px 30px; display:flex; justify-content:space-between; align-items:center; box-shadow:0 4px 15px rgba(255,0,127,.3); }
+        .banner h1 { font-family:'Grandstander', cursive; margin:0; font-size:2.5rem; text-shadow:2px 2px 0 var(--sec); }
+        .banner h1 span { color:var(--ama); }
+        .hazard { height:10px; background:repeating-linear-gradient(45deg,var(--ama) 0 15px,var(--pri) 15px 30px,#00d2ff 30px 45px); }
+        .contenedor { display:flex; gap:20px; padding:20px; max-width:1400px; margin:0 auto; }
+        .panel { background:#fff; padding:20px; border-radius:15px; box-shadow:0 4px 10px rgba(0,0,0,.08); flex:1; }
+        h2 { color:var(--sec); font-family:'Grandstander', cursive; border-bottom:3px solid var(--pri); padding-bottom:10px; margin-top:0; }
+        table { width:100%; border-collapse:collapse; }
+        th, td { padding:10px; text-align:left; border-bottom:1px solid #ddd; }
+        th { background:var(--sec); color:#fff; }
+        tr:nth-child(even) { background:#fbf0f8; }
+        .agotado { background:#f8d7da !important; color:#842029; font-weight:bold; }
+        .bajo { background:#fff3cd !important; color:#664d03; font-weight:bold; }
+        .normal { background:#d1e7dd !important; color:#0f5132; font-weight:bold; }
+        select, input { width:100%; padding:10px; margin-bottom:10px; border:2px solid var(--pri); border-radius:8px; font-family:'Fredoka'; box-sizing:border-box; }
+        button { background:var(--pri); color:#fff; border:none; padding:12px; border-radius:20px; font-weight:bold; cursor:pointer; width:100%; transition:.2s; font-size:1rem; }
+        button:hover { background:var(--sec); transform:translateY(-2px); }
+        button.vaciar { background:#e74c3c; margin-top:10px; }
+        button.vaciar:hover { background:#c0392b; }
+        .total { font-size:1.5rem; text-align:right; color:var(--pri); font-weight:bold; margin:20px 0; }
+        .ticket { border:2px dashed var(--pri); padding:15px; background:#fff8fa; margin-top:20px; display:none; font-family:monospace; }
+        .ticket h3 { margin:0 0 10px 0; text-align:center; color:var(--pri); }
+        .alerta { padding:10px; border-radius:8px; margin-bottom:15px; display:none; font-weight:bold; }
+    </style>
+</head>
+<body>
+
+    <div class="banner">
+        <div>
+            <h1>🍬 LOS <span>TRAVIESOS</span> 🍭</h1>
+            <div style="color:#ffe0f0;">¡La diversión más dulce para todos!</div>
+        </div>
+        <div style="text-align:right;">
+            <b>SAN MATEO TEQUIXQUIAC</b><br>Punto de venta
+        </div>
+    </div>
+    <div class="hazard"></div>
+
+    <div class="contenedor">
+        <!-- INVENTARIO -->
+        <div class="panel" style="flex:2;">
+            <h2>📦 Inventario</h2>
+            <div style="max-height: 600px; overflow-y: auto;">
+                <table>
+                    <thead>
+                        <tr><th>SKU</th><th>Producto</th><th>Stock</th><th>Precio</th></tr>
+                    </thead>
+                    <tbody id="tabla-inventario"></tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- PUNTO DE VENTA -->
+        <div class="panel" style="flex:1;">
+            <h2>🛒 Nueva Venta</h2>
+            <div id="alerta" class="alerta"></div>
+            
+            <label>Selecciona un dulce:</label>
+            <select id="select-producto" onchange="actualizarPrecio()"></select>
+
+            <label>Cantidad:</label>
+            <input type="number" id="input-cantidad" value="1" min="1">
+
+            <button onclick="agregarAlCarrito()">➕ Agregar al Carrito</button>
+
+            <hr style="border:1px solid #eee; margin:20px 0;">
+
+            <table style="margin-bottom:10px;">
+                <thead><tr><th>Producto</th><th>Cant</th><th>Subtotal</th></tr></thead>
+                <tbody id="tabla-carrito"></tbody>
+            </table>
+
+            <div class="total" id="total-venta">Total: $0.00</div>
+            <button onclick="finalizarVenta()" style="background:#2ecc71;">✅ Cobrar e Imprimir</button>
+            <button class="vaciar" onclick="vaciarCarrito()">🗑️ Vaciar Carrito</button>
+
+            <!-- TICKET -->
+            <div id="ticket" class="ticket">
+                <h3>LOS TRAVIESOS</h3>
+                <div style="text-align:center; font-size:12px; margin-bottom:10px;">¡Gracias por su compra!</div>
+                <div id="ticket-detalle"></div>
+                <hr style="border-top:1px dashed #000;">
+                <div style="text-align:right; font-weight:bold;" id="ticket-total"></div>
+                <br>
+                <button onclick="window.print()" style="background:#000; color:#fff;">🖨️ Imprimir Ticket</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let inventario = [];
+        let carrito = [];
+
+        // Cargar inventario al iniciar
+        async function cargarInventario() {
+            const res = await fetch('?api=get_inventario');
+            inventario = await res.json();
+            
+            // Llenar tabla
+            const tbody = document.getElementById('tabla-inventario');
+            const select = document.getElementById('select-producto');
+            tbody.innerHTML = '';
+            select.innerHTML = '<option value="">-- Selecciona --</option>';
+
+            inventario.forEach(p => {
+                let clase = p.stock <= 0 ? 'agotado' : (p.stock <= p.stock_min ? 'bajo' : 'normal');
+                tbody.innerHTML += `<tr>
+                    <td>${p.sku}</td><td>${p.producto}</td>
+                    <td class="${clase}">${p.stock}</td><td>$${parseFloat(p.p_venta).toFixed(2)}</td>
+                </tr>`;
+
+                if (p.stock > 0) {
+                    select.innerHTML += `<option value="${p.sku}">${p.producto} (Stock: ${p.stock})</option>`;
+                }
+            });
+        }
+
+        function actualizarPrecio() {
+            const sku = document.getElementById('select-producto').value;
+            const prod = inventario.find(p => p.sku === sku);
+            if (prod) {
+                document.getElementById('input-cantidad').max = prod.stock;
+            }
+        }
+
+        function agregarAlCarrito() {
+            const sku = document.getElementById('select-producto').value;
+            const cant = parseInt(document.getElementById('input-cantidad').value);
+            const prod = inventario.find(p => p.sku === sku);
+
+            if (!prod || cant < 1) return mostrarAlerta("Selecciona un producto válido", "error");
+            if (cant > prod.stock) return mostrarAlerta("No hay suficiente stock", "error");
+
+            const existente = carrito.find(i => i.sku === sku);
+            if (existente) {
+                if (existente.cantidad + cant > prod.stock) return mostrarAlerta("Excede el stock disponible", "error");
+                existente.cantidad += cant;
+            } else {
+                carrito.push({ sku, producto: prod.producto, precio: parseFloat(prod.p_venta), cantidad: cant });
+            }
+            renderizarCarrito();
+        }
+
+        function renderizarCarrito() {
+            const tbody = document.getElementById('tabla-carrito');
+            tbody.innerHTML = '';
+            let total = 0;
+
+            carrito.forEach((item, index) => {
+                const subtotal = item.precio * item.cantidad;
+                total += subtotal;
+                tbody.innerHTML += `<tr>
+                    <td>${item.producto}</td><td>${item.cantidad}</td><td>$${subtotal.toFixed(2)}</td>
+                </tr>`;
+            });
+
+            document.getElementById('total-venta').innerText = `Total: $${total.toFixed(2)}`;
+        }
+
+        function vaciarCarrito() {
+            carrito = [];
+            renderizarCarrito();
+            document.getElementById('ticket').style.display = 'none';
+        }
+
+        function mostrarAlerta(msg, tipo) {
+            const alerta = document.getElementById('alerta');
+            alerta.innerText = msg;
+            alerta.style.display = 'block';
+            alerta.style.background = tipo === 'error' ? '#f8d7da' : '#d1e7dd';
+            alerta.style.color = tipo === 'error' ? '#842029' : '#0f5132';
+            setTimeout(() => alerta.style.display = 'none', 3000);
+        }
+
+        async function finalizarVenta() {
+            if (carrito.length === 0) return mostrarAlerta("El carrito está vacío", "error");
+
+            const res = await fetch('?api=vender', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ carrito })
+            });
+            const data = await res.json();
+
+            if (data.error) {
+                mostrarAlerta(data.error, "error");
+            } else {
+                mostrarAlerta("¡Venta exitosa!", "success");
+                
+                // Generar Ticket
+                let ticketHtml = `<div style="text-align:center;font-size:12px;">Folio: ${data.folio}<br>Fecha: ${new Date().toLocaleString()}</div><br>`;
+                carrito.forEach(i => {
+                    ticketHtml += `<div style="display:flex;justify-content:space-between;">
+                        <span>${i.cantidad}x ${i.producto}</span>
+                        <span>$${(i.precio * i.cantidad).toFixed(2)}</span>
+                    </div>`;
+                });
+                document.getElementById('ticket-detalle').innerHTML = ticketHtml;
+                document.getElementById('ticket-total').innerText = `TOTAL: $${data.total.toFixed(2)}`;
+                document.getElementById('ticket').style.display = 'block';
+
+                carrito = [];
+                renderizarCarrito();
+                cargarInventario(); // Refrescar stock
+            }
+        }
+
+        window.onload = cargarInventario;
+    </script>
+</body>
+</html>
